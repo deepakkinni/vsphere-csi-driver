@@ -25,17 +25,26 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	csiconfig "sigs.k8s.io/vsphere-csi-driver/v3/pkg/common/config"
+	"sigs.k8s.io/vsphere-csi-driver/v3/pkg/common/runtimeconfig"
 	"sigs.k8s.io/vsphere-csi-driver/v3/pkg/common/utils"
 	"sigs.k8s.io/vsphere-csi-driver/v3/pkg/csi/service"
 	"sigs.k8s.io/vsphere-csi-driver/v3/pkg/csi/service/common/commonco"
 	"sigs.k8s.io/vsphere-csi-driver/v3/pkg/csi/service/logger"
 	csitypes "sigs.k8s.io/vsphere-csi-driver/v3/pkg/csi/types"
+	k8s "sigs.k8s.io/vsphere-csi-driver/v3/pkg/kubernetes"
 )
 
 var (
-	printVersion = flag.Bool("version", false, "Print driver version and exit")
+	printVersion            = flag.Bool("version", false, "Print driver version and exit")
+	migrateFileVolumeConfig = flag.Bool("migrate-file-volume-config", false,
+		"Transfer file-volume settings before Supervisor package adoption and exit")
+	migrationNamespace = flag.String("file-volume-namespace", "vmware-system-csi", "CSI configuration namespace")
+	migrationSDDC      = flag.String("sddc-name", "", "SDDC receiving migrated file-volume settings")
+	migrationActivated = flag.Bool("file-volume-activated", false, "Initial file-volume setting for new Supervisors")
+	migrationClusters  = flag.String("file-volume-clusters", "", "Initial file-volume target clusters for new Supervisors")
 
 	supervisorFSSName = flag.String("supervisor-fss-name", "",
 		"Name of the feature state switch configmap in supervisor cluster")
@@ -56,6 +65,14 @@ func main() {
 	logType := logger.LogLevel(os.Getenv(logger.EnvLoggerLevel))
 	logger.SetLoggerLevel(logType)
 	ctx, log := logger.GetNewContextWithLogger()
+	if *migrateFileVolumeConfig {
+		if err := runFileVolumeMigration(ctx); err != nil {
+			log.Errorf("File-volume configuration migration failed: %v", err)
+			os.Exit(1)
+		}
+		log.Info("File-volume configuration migration completed")
+		return
+	}
 	log.Infof("Vsphere CSI Driver BuildInfo : %s-%s-%s", service.Version, service.Branch, service.Commit)
 
 	// Log GOMEMLIMIT if set for memory management visibility
@@ -115,6 +132,19 @@ func main() {
 	vSphereCSIDriver := service.NewDriver()
 	vSphereCSIDriver.Run(ctx, CSIEndpoint)
 
+}
+
+func runFileVolumeMigration(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	client, err := k8s.NewClient(ctx)
+	if err != nil {
+		return err
+	}
+	return runtimeconfig.MigrateFileVolumeConfig(ctx, client, runtimeconfig.FileVolumeMigrationOptions{
+		Namespace: *migrationNamespace, SDDCName: *migrationSDDC,
+		Activated: *migrationActivated, TargetClusters: *migrationClusters,
+	})
 }
 
 func cleanupSessions(ctx context.Context, r interface{}) {
