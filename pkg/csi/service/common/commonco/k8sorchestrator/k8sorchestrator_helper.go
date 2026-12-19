@@ -150,6 +150,9 @@ func (c *K8sOrchestrator) updateVolumeSnapshotAnnotations(ctx context.Context,
 	retryCount := 0
 	interval := time.Second
 	limit := 5 * time.Minute
+	// gone is set when the VolumeSnapshot no longer exists. There is nothing left to annotate then, and
+	// waiting for it to come back would only hold the CreateSnapshot call until the limit.
+	gone := false
 	// TODO: make this configurable
 	// Attempt to update the annotation every second for 5minutes
 	annotateUpdateErr := wait.PollUntilContextTimeout(ctx, interval, limit, true,
@@ -160,8 +163,11 @@ func (c *K8sOrchestrator) updateVolumeSnapshotAnnotations(ctx context.Context,
 				Get(ctx, volumeSnapshotName, metav1.GetOptions{})
 			if err != nil {
 				if apierrors.IsNotFound(err) {
-					log.Errorf("attempt: %d, the volumesnapshot %s/%s requested to be annotated with %+v is not found",
-						retryCount, volumeSnapshotNamespace, volumeSnapshotName, volumeSnapshotAnnotations)
+					log.Warnf("attempt: %d, the volumesnapshot %s/%s requested to be annotated with %+v is not found, "+
+						"it was deleted, so it is not annotated", retryCount, volumeSnapshotNamespace,
+						volumeSnapshotName, volumeSnapshotAnnotations)
+					gone = true
+					return true, nil
 				}
 				log.Errorf("attempt: %d, failed to annotate the volumesnapshot %s/%s due to error: %+v",
 					retryCount, volumeSnapshotNamespace, volumeSnapshotName, err)
@@ -195,6 +201,9 @@ func (c *K8sOrchestrator) updateVolumeSnapshotAnnotations(ctx context.Context,
 		log.Errorf("failed to patch the volumesnapshot %s/%s with annotation %+v, error: %+v",
 			volumeSnapshotNamespace, volumeSnapshotName, volumeSnapshotAnnotations, annotateUpdateErr)
 		return false, annotateUpdateErr
+	}
+	if gone {
+		return false, nil
 	}
 	return true, nil
 }

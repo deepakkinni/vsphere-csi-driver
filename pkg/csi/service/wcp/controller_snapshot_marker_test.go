@@ -157,3 +157,14 @@ func TestCnsSnapshotFailureProtectionOff(t *testing.T) {
 	assert.Equal(t, codes.Internal, status.Code(err))
 	assert.Zero(t, client.patches)
 }
+
+func TestRemoveMarkerAfterRequestContextEnded(t *testing.T) {
+	c, client, admission := admittedSnapshot(t, nil)
+	// The CreateSnapshot call hit its deadline: the marker must still come off.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	require.NoError(t, admission.removeMarker(ctx, c.k8sClient))
+
+	assert.NotContains(t, client.annotations(t), markerKey)
+}
